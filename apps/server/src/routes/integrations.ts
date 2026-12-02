@@ -3,7 +3,8 @@ import { eq, like } from "drizzle-orm";
 import { db, schema } from "@erp/db";
 import type { AppEnv } from "../lib/types";
 import { env, r2Configured } from "../lib/env";
-import { redisOk } from "../lib/queue";
+import { queue, redisOk } from "../lib/queue";
+import { QB_AUTH_KEY, qbAuthorizeUrl, qbConfig, qbConfigured, qbExchangeCode, qbGet, qbRevoke, sealAuth, unsealAuth } from "@erp/shared/quickbooks";
 import { authEnabledProviders } from "../lib/auth";
 
 export const integrations = new Hono<AppEnv>();
@@ -17,7 +18,7 @@ integrations.get("/status", async (c) => {
     r2: { connected: r2Configured(), bucket: env.r2.bucket },
     redis: { connected: await redisOk() },
     qonto: { connected: env.qonto, entities: entities.filter((e) => e.provider === "qonto") },
-    quickbooks: { connected: env.quickbooks, entities: entities.filter((e) => e.provider === "quickbooks") },
+    quickbooks: { ...(await quickbooksStatus()), entities: entities.filter((e) => e.provider === "quickbooks") },
     website: { connected: Boolean(cfHeaders()), domain: "otopio.ca" },
   });
 });
@@ -243,5 +244,81 @@ integrations.get("/google-personal/token", async (c) => {
 integrations.delete("/google-personal", async (c) => {
   const email = (c.req.query("email") ?? "").toLowerCase();
   await db.delete(schema.syncState).where(eq(schema.syncState.key, stateKey(`${c.get("user")!.email}:${email}`)));
+  return c.json({ ok: true });
+});
+
+/* ---------------------- QuickBooks Online (Otopio Inc.) ---------------------- */
+// OAuth 2.0 with Intuit: an admin clicks "Connect" in Settings, authorises the Otopio Inc. company,
+// tokens are sealed in sync_state, then the worker syncs every 15 min (apps/worker/src/sync/quickbooks.ts).
+const qbNonceKey = (n: string) => `quickbooks:nonce:${n}`;
+
+export async function quickbooksStatus() {
+  const cfg = qbConfig();
+  const [auth, last] = await Promise.all([readState(QB_AUTH_KEY), readState("quickbooks:lastSync")]);
+  let company: { realmId: string; name?: string; refreshExpiresAt: string; connectedAt: string } | null = null;
+  if (auth) {
+    try {
+      const a = await unsealAuth(cfg.secret, auth);
+      company = { realmId: a.realmId, name: a.companyName, refreshExpiresAt: a.refreshExpiresAt, connectedAt: a.connectedAt };
+    } catch {
+      company = null; // BETTER_AUTH_SECRET changed: must reconnect
+    }
+  }
+  return {
+    configured: qbConfigured(cfg),
+    connected: Boolean(company) && Date.parse(company!.refreshExpiresAt) > Date.now(),
+    sandbox: cfg.sandbox,
+    redirectUri: cfg.redirectUri,
+    company,
+    lastSync: last ? (JSON.parse(last) as Record<string, unknown>) : null,
+  };
+}
+
+integrations.get("/quickbooks/connect", async (c) => {
+  const cfg = qbConfig();
+  if (!qbConfigured(cfg)) return c.redirect("/settings?quickbooks=missing_keys");
+  const nonce = crypto.randomUUID();
+  await putState(qbNonceKey(nonce), c.get("user")!.email);
+  return c.redirect(qbAuthorizeUrl(cfg, nonce));
+});
+
+integrations.get("/quickbooks/callback", async (c) => {
+  const cfg = qbConfig();
+  const nonce = c.req.query("state") ?? "";
+  const owner = await readState(qbNonceKey(nonce));
+  await db.delete(schema.syncState).where(eq(schema.syncState.key, qbNonceKey(nonce)));
+  if (!owner || owner !== c.get("user")!.email) return c.text("Invalid state", 400);
+  if (c.req.query("error")) return c.redirect(`/settings?quickbooks=${encodeURIComponent(c.req.query("error")!)}`);
+  const realmId = c.req.query("realmId") ?? "";
+  if (!realmId) return c.redirect("/settings?quickbooks=no_company");
+  try {
+    const t = await qbExchangeCode(cfg, c.req.query("code") ?? "");
+    const info = await qbGet<{ CompanyInfo?: { CompanyName?: string } }>(cfg, realmId, t.accessToken, `/companyinfo/${realmId}`).catch(() => null);
+    const companyName = info?.CompanyInfo?.CompanyName;
+    await putState(QB_AUTH_KEY, await sealAuth(cfg.secret, { realmId, companyName, ...t, connectedBy: owner, connectedAt: new Date().toISOString() }));
+    await db.delete(schema.syncState).where(eq(schema.syncState.key, "quickbooks:lastSync"));
+    await queue.add("quickbooks-sync", { full: true }, { removeOnComplete: 20, removeOnFail: 20 }).catch(() => {});
+    return c.redirect(`/settings?quickbooks=connected&company=${encodeURIComponent(companyName ?? realmId)}`);
+  } catch (e) {
+    console.error("[quickbooks] callback", (e as Error).message);
+    return c.redirect(`/settings?quickbooks=${encodeURIComponent("token_error")}`);
+  }
+});
+
+integrations.get("/quickbooks", async (c) => c.json(await quickbooksStatus()));
+
+integrations.post("/quickbooks/sync", async (c) => {
+  await queue.add("quickbooks-sync", { full: c.req.query("full") === "1" }, { removeOnComplete: 20, removeOnFail: 20 });
+  return c.json({ ok: true });
+});
+
+integrations.delete("/quickbooks", async (c) => {
+  const cfg = qbConfig();
+  const sealed = await readState(QB_AUTH_KEY);
+  if (sealed) {
+    const a = await unsealAuth(cfg.secret, sealed).catch(() => null);
+    if (a) await qbRevoke(cfg, a.refreshToken);
+  }
+  await db.delete(schema.syncState).where(eq(schema.syncState.key, QB_AUTH_KEY));
   return c.json({ ok: true });
 });

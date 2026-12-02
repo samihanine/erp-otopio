@@ -31,6 +31,14 @@ bun run dev:web                       # :5173 (proxy /api → :3000)
 
 `legal_entity` (structures qui facturent : Megascale SARL / Otopio Inc., extensible) · `organization` (client, lead, fournisseur, partenaire) · `person` · `project` (repo GitHub lié) · `task` (heures estimées/passées) · `ticket` · `quote` (lignes + cahier des charges) · `invoice` · `bill` (dépenses, justificatif) · `transaction` (flux Qonto / QuickBooks pour le rapprochement) · `article` · `post` · `document` (templates + documents libres / Google Docs) · `saved_view` · `activity`.
 
+## QuickBooks (Otopio Inc.)
+
+1. App sur developer.intuit.com (scope Accounting), URI de redirection : `https://erp.otopio.ca/api/integrations/quickbooks/callback` (+ staging).
+2. `QUICKBOOKS_CLIENT_ID` / `QUICKBOOKS_CLIENT_SECRET` dans Dokploy, sur **server et worker** (`QUICKBOOKS_ENV=sandbox` pour tester).
+3. Paramètres → Intégrations → **Connecter QuickBooks**, choisir la société Otopio Inc.
+
+Le worker (`apps/worker/src/sync/quickbooks.ts`) importe toutes les 15 min les dépenses (Purchase), factures fournisseurs (Bill), paiements clients, reçus de vente et dépôts dans `transaction` (source `quickbooks`), et marque payées les factures ERP correspondantes. Jetons OAuth chiffrés dans `sync_state` (`quickbooks:auth`), renouvelés automatiquement ; l'autorisation Intuit expire après 100 jours sans synchro.
+
 ## Déploiement (Dokploy)
 
 Projet Dokploy **Otopio ERP**, environnements `production` et `staging`, chacun avec : `postgres` (17), `redis`, `server` (`docker/server.Dockerfile`), `worker` (`docker/worker.Dockerfile`), `web` (`docker/web.Dockerfile`).

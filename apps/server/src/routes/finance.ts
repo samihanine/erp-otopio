@@ -6,6 +6,7 @@ import { loadLedger } from "../lib/ledger";
 import { eq as eqOp } from "drizzle-orm";
 import { computeMGS, computeOTP, DEFAULTS, fiscalYear, type TaxConfig } from "../lib/taxes";
 import { env } from "../lib/env";
+import { quickbooksStatus } from "./integrations";
 
 export const finance = new Hono<AppEnv>();
 
@@ -121,6 +122,7 @@ finance.get("/summary", async (c) => {
   for (const b of bl) byCategoryMap.set(b.category ?? "other", (byCategoryMap.get(b.category ?? "other") ?? 0) + conv(b.total, b.currency));
   const byCategory = [...byCategoryMap.entries()].map(([category, amount]) => ({ category, amount: round2(amount) })).sort((a, b) => b.amount - a.amount);
 
+  const qbConnected = (await quickbooksStatus()).connected;
   const byEntity = entities.map((e) => {
     const ei = invoices.filter((i) => i.legalEntityId === e.id && i.status !== "draft" && i.status !== "cancelled" && i.status !== "lost" && inYear(i.issueDate, year));
     const eb = bills.filter((b) => b.legalEntityId === e.id && b.status !== "cancelled" && b.scope !== "perso" && b.paidBy !== "client" && inYear(b.issueDate, year));
@@ -132,7 +134,7 @@ finance.get("/summary", async (c) => {
       currency: e.currency,
       color: e.color,
       provider: e.accountingProvider,
-      connected: e.accountingProvider === "qonto" ? env.qonto : e.accountingProvider === "quickbooks" ? env.quickbooks : false,
+      connected: e.accountingProvider === "qonto" ? env.qonto : e.accountingProvider === "quickbooks" ? qbConnected : false,
       revenue: sum(ei.map((i) => i.subtotal)),
       expenses: sum(eb.map((b) => b.total)),
       invoices: ei.length,

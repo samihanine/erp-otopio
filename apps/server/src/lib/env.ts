@@ -25,6 +25,7 @@ export const env = {
   },
   cloudflareToken: e.CLOUDFLARE_API_TOKEN ?? "",
   qonto: Boolean(e.QONTO_LOGIN && e.QONTO_SECRET_KEY),
+  /** app keys present; the actual OAuth connection lives in sync_state (see quickbooksStatus) */
   quickbooks: Boolean(e.QUICKBOOKS_CLIENT_ID && e.QUICKBOOKS_CLIENT_SECRET),
 };
 export const r2Configured = () => Boolean(env.r2.endpoint && env.r2.accessKeyId && env.r2.secretAccessKey);

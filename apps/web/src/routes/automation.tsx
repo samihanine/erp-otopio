@@ -110,6 +110,7 @@ const JOBS = [
   { job: "calendar-sync", label: "Agenda" },
   { job: "gmail-sync", label: "Gmail" },
   { job: "qonto-sync", label: "Qonto" },
+  { job: "quickbooks-sync", label: "QuickBooks" },
   { job: "ai-sync", label: "IA" },
 ];
 
@@ -141,7 +142,7 @@ export function AutomationJournal() {
       <p className="mb-3 text-[13px] text-muted">
         {tr({ fr: "Tout ce que la synchronisation a créé ou modifié automatiquement. Chaque action réversible peut être annulée.", en: "Everything the sync created or changed automatically. Reversible actions can be undone." })}
       </p>
-      <div className="mb-3 grid gap-2 sm:grid-cols-5">
+      <div className="mb-3 grid gap-2 sm:grid-cols-6">
         {lastByName.map((j) => (
           <div key={j.job} className="rounded-lg border border-border px-3 py-2 text-xs" title={j.last?.error ?? ""}>
             <div className="flex items-center gap-1.5 font-medium">
@@ -383,6 +384,92 @@ export function AiUsage() {
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+type QbStatus = {
+  configured: boolean;
+  connected: boolean;
+  sandbox: boolean;
+  redirectUri: string;
+  company: { realmId: string; name?: string; refreshExpiresAt: string; connectedAt: string } | null;
+  lastSync: { at: string; error?: string; balance?: number; expenses?: number; bills?: number; invoicesPaid?: number; credits?: number } | null;
+};
+
+/** QuickBooks Online (Otopio Inc.) — OAuth connection, manual sync, last sync result. */
+export function QuickBooksPanel() {
+  const { tr, locale } = useI18n();
+  const qc = useQueryClient();
+  const { data: s } = useQuery({ queryKey: ["quickbooks"], queryFn: () => api<QbStatus>("/integrations/quickbooks"), refetchInterval: 30_000 });
+  useEffect(() => {
+    const p = new URLSearchParams(location.search);
+    const v = p.get("quickbooks");
+    if (!v) return;
+    if (v === "connected") toast.success(`QuickBooks ${tr({ fr: "connecté", en: "connected" })} : ${p.get("company") ?? ""} — ${tr({ fr: "première synchronisation lancée", en: "first sync started" })}`);
+    else if (v === "missing_keys") toast.error(tr({ fr: "QuickBooks : QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET manquants dans Dokploy", en: "QuickBooks: QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET missing in Dokploy" }));
+    else toast.error(`QuickBooks : ${v}`);
+    history.replaceState(null, "", location.pathname);
+  }, []);
+  if (!s) return null;
+  const refresh = () => qc.invalidateQueries({ queryKey: ["quickbooks"] });
+  const sync = async () => {
+    await api("/integrations/quickbooks/sync", { method: "POST" });
+    toast.success(tr({ fr: "Synchronisation QuickBooks lancée", en: "QuickBooks sync started" }));
+    setTimeout(refresh, 5000);
+  };
+  const disconnect = async () => {
+    if (!confirm(tr({ fr: "Déconnecter QuickBooks ? Les données déjà importées restent dans l'ERP.", en: "Disconnect QuickBooks? Imported data stays in the ERP." }))) return;
+    await api("/integrations/quickbooks", { method: "DELETE" });
+    refresh();
+  };
+  const expiresSoon = s.company && Date.parse(s.company.refreshExpiresAt) - Date.now() < 14 * 864e5;
+  return (
+    <section className="mt-6 rounded-xl border border-border p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="grid size-10 place-items-center rounded-xl bg-surface-2 ring-1 ring-inset ring-border text-sm font-bold text-emerald-600">qb</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[14px] font-medium">
+            QuickBooks Online {s.sandbox && <span className="rounded bg-amber-100 px-1.5 text-[11px] text-amber-700">sandbox</span>}
+            <span className={cn("size-1.5 rounded-full", s.connected ? "bg-emerald-500" : "bg-zinc-300")} />
+          </div>
+          <div className="truncate text-xs text-muted">
+            {s.connected
+              ? `${s.company?.name ?? s.company?.realmId} · ${tr({ fr: "connecté", en: "connected" })} ${fmtRelative(s.company!.connectedAt, locale)}`
+              : tr({ fr: "Otopio Inc. (CA) — dépenses, factures fournisseurs et encaissements, toutes les 15 min", en: "Otopio Inc. (CA) — expenses, bills and payments, every 15 min" })}
+          </div>
+        </div>
+        {s.connected && (
+          <>
+            <Button size="sm" onClick={sync}>
+              <RefreshCw /> {tr({ fr: "Synchroniser", en: "Sync now" })}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={disconnect}>
+              {tr({ fr: "Déconnecter", en: "Disconnect" })}
+            </Button>
+          </>
+        )}
+        {s.configured && (!s.connected || expiresSoon) && (
+          <a href="/api/integrations/quickbooks/connect" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[13px] font-medium text-white hover:bg-emerald-700">
+            {s.company ? tr({ fr: "Reconnecter", en: "Reconnect" }) : tr({ fr: "Connecter QuickBooks", en: "Connect QuickBooks" })}
+          </a>
+        )}
+      </div>
+      {!s.configured && (
+        <div className="mt-3 rounded-lg bg-surface-2 p-3 text-xs text-muted">
+          {tr({ fr: "À faire une fois : créer une app sur developer.intuit.com (accès Accounting), y ajouter l'URI de redirection ci-dessous, puis mettre QUICKBOOKS_CLIENT_ID et QUICKBOOKS_CLIENT_SECRET dans Dokploy (server + worker).", en: "One-time: create an app on developer.intuit.com (Accounting scope), add the redirect URI below, then set QUICKBOOKS_CLIENT_ID and QUICKBOOKS_CLIENT_SECRET in Dokploy (server + worker)." })}
+          <code className="mt-2 block select-all rounded bg-surface px-2 py-1 text-[11px]">{s.redirectUri}</code>
+        </div>
+      )}
+      {s.lastSync && (
+        <div className={cn("mt-3 text-xs", s.lastSync.error ? "text-rose-600" : "text-subtle")}>
+          {tr({ fr: "Dernière synchro", en: "Last sync" })} {fmtRelative(s.lastSync.at, locale)}
+          {s.lastSync.error
+            ? ` — ${s.lastSync.error}`
+            : ` — ${s.lastSync.expenses ?? 0} ${tr({ fr: "dépenses", en: "expenses" })}, ${s.lastSync.bills ?? 0} ${tr({ fr: "factures fournisseurs", en: "bills" })}, ${s.lastSync.invoicesPaid ?? 0} ${tr({ fr: "factures payées", en: "invoices paid" })}, ${s.lastSync.credits ?? 0} ${tr({ fr: "encaissements", en: "credits" })}${s.lastSync.balance != null ? ` · ${tr({ fr: "solde bancaire", en: "bank balance" })} ${formatMoney(s.lastSync.balance, "CAD", locale)}` : ""}`}
+        </div>
+      )}
+      {expiresSoon && <div className="mt-2 text-xs text-amber-600">{tr({ fr: "L'autorisation Intuit expire bientôt : reconnectez QuickBooks.", en: "Intuit authorisation expires soon: reconnect QuickBooks." })}</div>}
     </section>
   );
 }

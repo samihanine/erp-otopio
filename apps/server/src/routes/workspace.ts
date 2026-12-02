@@ -274,7 +274,7 @@ workspace.get("/digest", async (c) => {
 
 workspace.post("/sync/:job", async (c) => {
   const job = c.req.param("job");
-  if (!["drive-sync", "calendar-sync", "gmail-sync", "qonto-sync", "personal-gmail-sync", "ai-sync"].includes(job)) return c.json({ error: "Unknown job" }, 400);
+  if (!["drive-sync", "calendar-sync", "gmail-sync", "qonto-sync", "quickbooks-sync", "personal-gmail-sync", "ai-sync"].includes(job)) return c.json({ error: "Unknown job" }, 400);
   await queue.add(job, { full: c.req.query("full") === "1" }, { removeOnComplete: 20, removeOnFail: 20 });
   return c.json({ ok: true });
 });
@@ -290,7 +290,7 @@ workspace.get("/alerts", async (c) => {
   const uncategorised = proBills.filter((b) => b.category === "other");
   const invMissing = invoices.filter((i) => !["draft", "cancelled", "lost"].includes(i.status) && !i.fileUrl);
   const billIds = new Set(txs.map((t) => t.billId).filter(Boolean));
-  const unmatchedTx = txs.filter((t) => t.source === "qonto" && t.nature === "operating" && !t.docId);
+  const unmatchedTx = txs.filter((t) => (t.source === "qonto" || t.source === "quickbooks") && t.nature === "operating" && !t.docId);
   const slim = (b: (typeof bills)[number]) => ({ id: b.id, label: b.label, date: b.issueDate, amount: Number(b.total), currency: b.currency, entity: code.get(b.legalEntityId) ?? "" });
   return c.json({
     total: missing.length + uncategorised.length + invMissing.length + unmatchedTx.length,

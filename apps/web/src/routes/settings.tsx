@@ -8,7 +8,7 @@ import { useCreateRecord, useList } from "@/lib/data";
 import { Button } from "@/components/ui/button";
 import { Segmented, StatusDot } from "@/components/ui/misc";
 import { useState } from "react";
-import { AiUsage, AutomationJournal, PersonalGoogle } from "./automation";
+import { AiUsage, AutomationJournal, PersonalGoogle, QuickBooksPanel } from "./automation";
 import { usePrefValue } from "@/lib/use-media";
 
 type Status = {
@@ -18,7 +18,7 @@ type Status = {
   r2: { connected: boolean; bucket: string };
   redis: { connected: boolean };
   qonto: { connected: boolean; entities: { id: string; name: string }[] };
-  quickbooks: { connected: boolean; entities: { id: string; name: string }[] };
+  quickbooks: { connected: boolean; configured: boolean; entities: { id: string; name: string }[] };
 };
 
 export function SettingsPage() {
@@ -38,7 +38,7 @@ export function SettingsPage() {
         { name: "Cloudflare", desc: tr({ fr: "DNS, Web Analytics du site otopio.ca", en: "DNS, otopio.ca Web Analytics" }), ok: status.cloudflare.connected, icon: <Cloud className="size-5 text-orange-500" />, env: "CLOUDFLARE_API_TOKEN" },
         { name: "Cloudflare R2", desc: tr({ fr: `Fichiers, CDN et sauvegardes BDD (${status.r2.bucket})`, en: `Files, CDN and DB backups (${status.r2.bucket})` }), ok: status.r2.connected, icon: <HardDrive className="size-5 text-orange-500" />, env: "R2_ENDPOINT / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY" },
         { name: "Qonto", desc: `Megascale (FR) — ${tr({ fr: "transactions bancaires", en: "bank transactions" })}`, ok: status.qonto.connected, icon: <span className="text-sm font-bold text-violet-600">Q</span>, env: "QONTO_LOGIN / QONTO_SECRET_KEY" },
-        { name: "QuickBooks", desc: `Otopio Inc. (CA) — ${tr({ fr: "comptabilité", en: "accounting" })}`, ok: status.quickbooks.connected, icon: <span className="text-sm font-bold text-emerald-600">qb</span>, env: "QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET" },
+        { name: "QuickBooks", desc: `Otopio Inc. (CA) — ${tr({ fr: "comptabilité", en: "accounting" })}`, ok: status.quickbooks.connected, icon: <span className="text-sm font-bold text-emerald-600">qb</span>, env: status.quickbooks.configured ? "OAuth Intuit" : "QUICKBOOKS_CLIENT_ID / QUICKBOOKS_CLIENT_SECRET" },
         { name: "Redis · Worker", desc: tr({ fr: "File de tâches (PDF, sauvegardes)", en: "Job queue (PDF, backups)" }), ok: status.redis.connected, icon: <Server className="size-5" />, env: "REDIS_URL" },
       ]
     : [];
@@ -128,6 +128,7 @@ export function SettingsPage() {
                 </div>
               ))}
             </div>
+            <QuickBooksPanel />
           </section>
           )}
 
