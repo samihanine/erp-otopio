@@ -3,13 +3,13 @@
  *  - new threads with known contacts → communications
  *  - supplier invoices (PDF + invoice keywords) → bills, PDF stored in Administratif / Dépenses / <entity>
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, schema } from "@erp/db";
 import { addresses, attachmentsOf, drive, FOLDER, gmail, header, textBody, type GmailMessage } from "@erp/google";
 import { ADMIN, ai, aiEnabled, AUTOMATED, directory, getState, log, MEMBERS, setState } from "./common";
 import { ADMIN_DRIVE, sharedDriveIds } from "./drive";
 
-const INVOICE = /\b(facture|invoice|receipt|reçu|payment (received|confirmation)|votre paiement|billing statement)\b/i;
+const INVOICE = /(facture|invoice|receipt|reçu|payment (received|confirmation)|votre paiement|billing statement|justificatif|billet|e-?ticket|booking confirmation|confirmation de (commande|réservation))/i;
 
 export async function syncGmail() {
   const dir = await directory();
@@ -39,6 +39,13 @@ export async function syncGmail() {
     }
     for (const tid of threadIds) if (await threadToCommunication(box, tid, dir)) stats.communications!++;
     for (const m of msgIds) if (await detectInvoice(box, m.id, dir)) stats.bills!++;
+    // one-shot catch-up of PDF receipts the previous keyword list missed (e.g. SNCF « Justificatif d'achat »)
+    const backfill = `gmail:${box}:backfill:justificatifs-v1`;
+    if (!(await getState(backfill))) {
+      const recent = await gmail.list(box, "has:attachment filename:pdf newer_than:30d -in:spam -in:trash -from:otopio.ca", 300).catch(() => []);
+      for (const m of recent) if (await detectInvoice(box, m.id, dir).catch(() => false)) stats.bills!++;
+      await setState(backfill, new Date().toISOString());
+    }
     await setState(key, profile.historyId);
   }
   return stats;
@@ -125,6 +132,19 @@ async function detectInvoice(box: string, msgId: string, dir: Dir) {
   if (!x.isSupplierInvoice) return false;
   const [entity] = await db.select().from(schema.legalEntity).where(eq(schema.legalEntity.code, x.entity === "MGS" ? "MGS" : "OTP"));
   if (!entity) return false;
+  const currency = x.currency || entity.currency;
+  const mailDate = new Date(Number(m.internalDate)).toISOString().slice(0, 10);
+  const expenses = await db.select().from(schema.transaction).where(and(eq(schema.transaction.legalEntityId, entity.id), eq(schema.transaction.kind, "expense")));
+  // same receipt sent twice (different e-mail, same document number and amount) → nothing to do
+  if (x.number && expenses.some((e) => e.number === x.number && x.total != null && Math.abs(Number(e.total) - x.total) < 0.01)) return false;
+  // a bank line (Qonto / QuickBooks) already recorded this expense without its justificatif → attach the PDF to it
+  const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 864e5;
+  const bankTwin =
+    x.total != null
+      ? expenses
+          .filter((e) => !e.fileUrl && e.bankRef && e.currency === currency && Math.abs(Number(e.total) - x.total!) < 0.01 && days(e.date, x.date ?? mailDate) <= 5)
+          .sort((a, b) => days(a.date, x.date ?? mailDate) - days(b.date, x.date ?? mailDate))[0]
+      : undefined;
   let supplier = dir.orgs.find((o) => o.name.toLowerCase() === x.supplier.toLowerCase()) ?? (mm.org && mm.org.type !== "client" ? mm.org : null);
   if (!supplier) {
     [supplier] = await db.insert(schema.organization).values({ name: x.supplier, type: "supplier", status: "active", email: from, notes: "Créé automatiquement depuis une facture reçue." }).returning();
@@ -144,6 +164,22 @@ async function detectInvoice(box: string, msgId: string, dir: Dir) {
     driveFileId = f.id;
   }
   const cats = ["software", "hosting", "ai", "subcontracting", "legal", "accounting", "marketing", "office", "travel", "other"];
+  if (bankTwin) {
+    await db
+      .update(schema.transaction)
+      .set({
+        fileUrl,
+        driveFileId,
+        number: bankTwin.number ?? x.number,
+        externalRef: bankTwin.externalRef ?? `gmail:${msgId}`,
+        category: bankTwin.category === "other" && cats.includes(x.category) ? (x.category as never) : bankTwin.category,
+        organizationId: bankTwin.organizationId ?? supplier!.id,
+        notes: [bankTwin.notes, `Justificatif reçu par courriel dans ${box} (« ${subject} »).`].filter(Boolean).join("\n"),
+      })
+      .where(eq(schema.transaction.id, bankTwin.id));
+    await log("receipt-attached", "transaction", bankTwin.id, `Justificatif ${x.supplier} ${x.total} ${currency} rattaché à la ligne bancaire « ${bankTwin.label} » (${box})`);
+    return true;
+  }
   const [b] = await db
     .insert(schema.transaction)
     .values({

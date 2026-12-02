@@ -121,7 +121,7 @@ export async function syncQuickbooks(full = false) {
 
   /** Attach a QBO money movement to a row entered by hand (same date, amount, direction) instead of duplicating it. */
   const twinOf = (date: string, side: "credit" | "debit", amount: number) =>
-    existing.find((x) => !x.bankRef && !x.externalRef && x.kind !== "invoice" && x.date === date && x.side === side && Math.abs(Number(x.total) - amount) < 0.005);
+    existing.find((x) => !x.bankRef && x.kind !== "invoice" && x.side === side && Math.abs(Number(x.total) - amount) < 0.005 && Math.abs(Date.parse(x.date) - Date.parse(date)) <= 4 * 864e5);
 
   /* ----------------------------- expenses ----------------------------- */
   for (const p of purchases) {

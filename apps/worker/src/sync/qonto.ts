@@ -113,7 +113,8 @@ export async function syncQonto() {
         continue;
       }
       // anti-doublon: same date + amount + direction already recorded without a bank id (e.g. entered by hand)
-      const twin = existing.find((x) => !x.bankRef && x.kind !== "invoice" && x.date === date && x.side === t.side && Math.abs(Number(x.total) - t.amount) < 0.005);
+      // card payments settle 1–3 days after the purchase date written on the receipt
+      const twin = existing.find((x) => !x.bankRef && x.kind !== "invoice" && x.side === t.side && x.currency === t.currency && Math.abs(Number(x.total) - t.amount) < 0.005 && Math.abs(Date.parse(x.date) - Date.parse(date)) <= 4 * 864e5);
       if (twin) {
         await db.update(schema.transaction).set({ bankRef: ref, source: "qonto", counterparty: t.label, paidAt: twin.paidAt ?? date }).where(eq(schema.transaction.id, twin.id));
         twin.bankRef = ref;
